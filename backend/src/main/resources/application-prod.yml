@@ -1,0 +1,5 @@
+spring:
+  datasource:
+    url: ${YULIGHT_DB_URL}
+    username: ${YULIGHT_DB_USERNAME}
+    password: ${YULIGHT_DB_PASSWORD}

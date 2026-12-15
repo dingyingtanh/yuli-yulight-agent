@@ -1,0 +1,16 @@
+.build
+.local-config
+.git
+.env
+.env.*
+**/application-local.*
+**/*.log
+**/*.dump
+backup
+.idea
+**/.idea
+**/data
+**/node_modules
+**/dist
+**/target
+data

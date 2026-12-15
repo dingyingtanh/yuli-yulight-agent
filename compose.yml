@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: yulight
+      POSTGRES_USER: yulight
+      POSTGRES_PASSWORD: ${YULIGHT_DB_PASSWORD:?Set YULIGHT_DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${YULIGHT_DB_PORT:-5432}:5432"
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "yulight", "-d", "yulight"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  editor:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${YULIGHT_HTTP_PORT:-8080}:8080"
+    environment:
+      YULIGHT_DB_URL: jdbc:postgresql://db:5432/yulight
+      YULIGHT_DB_USERNAME: yulight
+      YULIGHT_DB_PASSWORD: ${YULIGHT_DB_PASSWORD:?Set YULIGHT_DB_PASSWORD in .env}
+      YULIGHT_USERNAME: ${YULIGHT_USERNAME:-editor}
+      YULIGHT_PASSWORD: ${YULIGHT_PASSWORD:-}
+      YULIGHT_REGISTRATION_ENABLED: ${YULIGHT_REGISTRATION_ENABLED:-false}
+      YULIGHT_PROVIDER: ${YULIGHT_PROVIDER:-dashscope}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      YULIGHT_PROVIDER_BASE_URL: ${YULIGHT_PROVIDER_BASE_URL:-https://dashscope.aliyuncs.com}
+      YULIGHT_PROVIDER_IMAGE_MODEL: ${YULIGHT_PROVIDER_IMAGE_MODEL:-wan2.7-image}
+      YULIGHT_PROVIDER_CHAT_MODEL: ${YULIGHT_PROVIDER_CHAT_MODEL:-qwen-plus}
+      YULIGHT_STORAGE_TYPE: ${YULIGHT_STORAGE_TYPE:-local}
+      YULIGHT_STORAGE_LOCAL_ROOT: /app/data/assets
+      YULIGHT_STORAGE_BUCKET: ${YULIGHT_STORAGE_BUCKET:-yulight-assets}
+      YULIGHT_STORAGE_REGION: ${YULIGHT_STORAGE_REGION:-us-east-1}
+      YULIGHT_STORAGE_ENDPOINT: ${YULIGHT_STORAGE_ENDPOINT:-}
+      YULIGHT_STORAGE_ACCESS_KEY: ${YULIGHT_STORAGE_ACCESS_KEY:-}
+      YULIGHT_STORAGE_SECRET_KEY: ${YULIGHT_STORAGE_SECRET_KEY:-}
+    volumes:
+      - assets:/app/data
+
+volumes:
+  database:
+  assets:

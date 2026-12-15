@@ -1,0 +1,5 @@
+spring:
+  datasource:
+    url: ${YULIGHT_DB_URL:jdbc:postgresql://localhost:5432/yulight}
+    username: ${YULIGHT_DB_USERNAME:yulight}
+    password: ${YULIGHT_DB_PASSWORD:}
