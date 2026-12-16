@@ -21,6 +21,12 @@ import java.util.Random;
 @ConditionalOnProperty(name = "yulight.provider.type", havingValue = "mock")
 public final class MockImageProvider implements ImageProvider {
 
+    /** 使用固定标识区分本地演示图和云模型结果。 */
+    @Override
+    public String modelName() {
+        return "mock";
+    }
+
     @Override
     public boolean safeToRepeatSubmission() {
         return true;

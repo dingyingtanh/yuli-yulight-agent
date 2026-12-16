@@ -20,9 +20,11 @@ class ProviderConfigurationTest {
 
     @Test
     void selectsDashScopeForImageGenerationAndPlanningByDefault() {
-        contextRunner.withPropertyValues("DASHSCOPE_API_KEY=offline-test-key").run(context -> {
+        contextRunner.withPropertyValues("DASHSCOPE_API_KEY=offline-test-key",
+                "yulight.provider.image-model=offline-test-model").run(context -> {
             assertThat(context).hasSingleBean(ImageProvider.class).hasSingleBean(Planner.class);
             assertThat(context.getBean(ImageProvider.class)).isInstanceOf(DashScopeImageProvider.class);
+            assertThat(context.getBean(ImageProvider.class).modelName()).isEqualTo("offline-test-model");
             assertThat(context.getBean(Planner.class)).isInstanceOf(DashScopePlanner.class);
         });
     }

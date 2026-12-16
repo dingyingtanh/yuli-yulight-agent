@@ -1,0 +1,29 @@
+.region-actions { display: flex; gap: .35rem; }
+.region-actions .button { padding-inline: .4rem; }
+.region-dialog header h2 { flex-shrink: 0; }
+.region-dialog header svg, .region-success { color: var(--accent); }
+.region-dialog header small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.region-controls, .region-controls fieldset {
+  display: flex; flex-direction: column; min-width: 0; margin: 0; padding: .25rem;
+  gap: .8rem; border: 0; line-height: 1.55; font-size: .84rem;
+}
+.region-controls fieldset { padding: 0; }
+.region-controls label { display: grid; gap: .35rem; min-width: 0; }
+.region-controls textarea { resize: vertical; max-height: 10rem; }
+.region-controls .alert { margin: 0; overflow-wrap: anywhere; }
+.region-controls .region-consent { display: flex; align-items: center; color: var(--accent); cursor: pointer; }
+.region-controls .region-consent input[type=checkbox] { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+.region-switch { display: flex; align-items: center; gap: .35rem; background: var(--surface-dark); padding: .2rem; border-radius: 7px; }
+.region-switch button { flex: 1; }
+.region-prompt { padding: .7rem; border-radius: 5px; background: var(--surface); overflow-wrap: anywhere; max-height: 8rem; overflow: auto; }
+.region-source, .region-original img { display: block; object-fit: contain; width: 100%; background: var(--surface-dark); border-radius: 5px; }
+.region-source { height: 7rem; }
+.region-original { text-align: center; }
+.region-original img { height: var(--preview-height); margin-bottom: .35rem; }
+@media (max-width: 760px) {
+  .region-dialog .plan-comparison, .region-dialog .region-original { flex-shrink: 0; }
+  .region-dialog .region-controls, .region-controls fieldset { gap: .55rem; }
+  .region-dialog footer.delete-actions { gap: .35rem; }
+  .region-dialog footer .button { padding-inline: .35rem; font-size: .78rem; }
+  .region-source { height: 4rem; }
+}

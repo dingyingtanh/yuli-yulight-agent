@@ -1,5 +1,46 @@
 spring:
+  application:
+    name: yulight-editor
   datasource:
     url: ${YULIGHT_DB_URL}
     username: ${YULIGHT_DB_USERNAME}
     password: ${YULIGHT_DB_PASSWORD}
+    hikari:
+      connection-timeout: 5000
+  servlet:
+    multipart:
+      max-file-size: 15MB
+      max-request-size: 16MB
+
+server:
+  port: ${PORT:8080}
+  servlet:
+    session:
+      cookie:
+        same-site: lax
+        http-only: true
+        secure: ${YULIGHT_SECURE_COOKIES:false}
+
+yulight:
+  auth:
+    username: ${YULIGHT_USERNAME:admin}
+    password: ${YULIGHT_PASSWORD:}
+    registration-enabled: ${YULIGHT_REGISTRATION_ENABLED:false}
+  provider:
+    type: ${YULIGHT_PROVIDER:dashscope}
+    api-key: ${DASHSCOPE_API_KEY:}
+    base-url: ${YULIGHT_PROVIDER_BASE_URL:https://dashscope.aliyuncs.com}
+    image-model: ${YULIGHT_PROVIDER_IMAGE_MODEL:wan2.7-image}
+    chat-model: ${YULIGHT_PROVIDER_CHAT_MODEL:${DASHSCOPE_CHAT_MODEL:qwen-plus}}
+  jobs:
+    enabled: ${YULIGHT_JOBS_ENABLED:true}
+
+# 填写 COS_CLIENT_HOST 后优先使用腾讯云 COS，否则按 YULIGHT_STORAGE_TYPE 选择存储。
+cos:
+  client:
+    host: ${COS_CLIENT_HOST:}
+    region: ${COS_CLIENT_REGION:ap-guangzhou}
+    bucket: ${COS_CLIENT_BUCKET:}
+    secretId: ${YULIGHT_STORAGE_ACCESS_KEY:}
+    secretKey: ${YULIGHT_STORAGE_SECRET_KEY:}
+    folder: ${YULIGHT_COS_FOLDER:yulight-assets}

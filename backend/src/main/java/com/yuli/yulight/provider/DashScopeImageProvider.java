@@ -7,6 +7,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.awt.image.BufferedImage;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,6 +15,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +54,12 @@ public final class DashScopeImageProvider implements ImageProvider {
                 .followRedirects(HttpClient.Redirect.NEVER).build();
     }
 
+    /** 返回发送给百炼的万相模型标识。 */
+    @Override
+    public String modelName() {
+        return model;
+    }
+
     @Override
     public GenerationResult submit(String prompt, int count) {
         if (prompt == null || prompt.isBlank() || prompt.codePointCount(0, prompt.length()) > 5000
@@ -61,10 +69,31 @@ public final class DashScopeImageProvider implements ImageProvider {
         var message = Map.of("role", "user", "content", List.of(Map.of("text", prompt)));
         var payload = Map.of("model", model, "input", Map.of("messages", List.of(message)), "parameters",
                 Map.of("size", "1K", "n", count, "watermark", false, "thinking_mode", false));
+        return submitPayload(payload);
+    }
+
+    /** 仅允许经 apiOrigin 校验的北京地域地址与指定万相模型接收完整图层。 */
+    @Override
+    public boolean supportsRegion() {
+        String host = origin.getHost().toLowerCase(Locale.ROOT);
+        return WanRegionRequest.MODEL.equals(model) && (host.equals("dashscope.aliyuncs.com")
+                || host.endsWith(".cn-beijing.maas.aliyuncs.com"));
+    }
+
+    /** 按已确认的原图像素选框申请单张候选。模型或地域不符时在编码图片前拒绝提交。 */
+    @Override
+    public GenerationResult submitRegion(BufferedImage source, int[] box, String prompt) {
+        if (!supportsRegion()) {
+            throw new ProviderException("框选重绘仅支持北京地域的 wan2.7-image", false);
+        }
+        return submitPayload(WanRegionRequest.build(source, box, prompt));
+    }
+
+    private GenerationResult submitPayload(Map<String, ?> payload) {
         HttpRequest request = apiRequest(GENERATION_PATH).header("Content-Type", "application/json")
                 .header("X-DashScope-Async", "enable")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(payload))).build();
-        JsonNode output = readOutput(request, true);
+        JsonNode output = readEnvelope(request, true).path("output");
         String ticket = DashScopeProtocol.ticket(output.path("task_id").asString(null), true);
         return new GenerationResult(ticket, List.of());
     }
@@ -72,16 +101,17 @@ public final class DashScopeImageProvider implements ImageProvider {
     @Override
     public GenerationResult poll(String ticket) {
         String validTicket = DashScopeProtocol.ticket(ticket, false);
-        JsonNode output = readOutput(apiRequest(TASK_PATH + validTicket).GET().build(), false);
+        JsonNode envelope = readEnvelope(apiRequest(TASK_PATH + validTicket).GET().build(), false);
+        JsonNode output = envelope.path("output");
         return switch (output.path("task_status").asString("UNKNOWN")) {
             case "PENDING", "RUNNING" -> new GenerationResult(validTicket, List.of());
-            case "SUCCEEDED" -> completed(validTicket, output);
+            case "SUCCEEDED" -> completed(validTicket, output, envelope.path("usage").path("image_count"));
             case "FAILED", "CANCELED" -> throw new ProviderException("百炼未能完成生图任务", false, true);
             default -> throw new ProviderException("百炼无法确认生图任务状态", true);
         };
     }
 
-    private GenerationResult completed(String ticket, JsonNode output) {
+    private GenerationResult completed(String ticket, JsonNode output, JsonNode imageCount) {
         List<byte[]> images = new ArrayList<>();
         for (URI image : DashScopeProtocol.imageUris(output)) {
             HttpRequest request = HttpRequest.newBuilder(image).timeout(REQUEST_TIMEOUT)
@@ -92,7 +122,9 @@ public final class DashScopeImageProvider implements ImageProvider {
             }
             images.add(response.body());
         }
-        return new GenerationResult(ticket, images);
+        Integer reported = imageCount.isIntegralNumber() && imageCount.canConvertToInt() && imageCount.asInt() >= 0
+                ? imageCount.asInt() : null;
+        return new GenerationResult(ticket, images, reported);
     }
 
     private HttpRequest.Builder apiRequest(String path) {
@@ -101,7 +133,7 @@ public final class DashScopeImageProvider implements ImageProvider {
                 .header("Authorization", "Bearer " + apiKey);
     }
 
-    private JsonNode readOutput(HttpRequest request, boolean submission) {
+    private JsonNode readEnvelope(HttpRequest request, boolean submission) {
         HttpResponse<byte[]> response = send(request, MAX_JSON_BYTES, submission);
         int status = response.statusCode();
         if (status == 401) {
@@ -112,11 +144,11 @@ public final class DashScopeImageProvider implements ImageProvider {
             throw new ProviderException("百炼请求失败（HTTP " + status + "）", unknown);
         }
         try {
-            JsonNode output = json.readTree(response.body()).path("output");
-            if (!output.isObject()) {
+            JsonNode envelope = json.readTree(response.body());
+            if (envelope == null || !envelope.path("output").isObject()) {
                 throw new ProviderException("百炼未返回有效的任务结果", submission);
             }
-            return output;
+            return envelope;
         } catch (JacksonException exception) {
             throw new ProviderException("百炼任务响应无法解析", submission);
         }

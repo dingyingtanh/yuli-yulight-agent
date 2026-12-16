@@ -2,8 +2,10 @@ package com.yuli.yulight.job;
 
 import com.yuli.yulight.agent.PlanService;
 import com.yuli.yulight.agent.PlanStep;
+import com.yuli.yulight.asset.AssetService;
 import com.yuli.yulight.editor.EditorService;
 import com.yuli.yulight.tool.ToolRegistry;
+import com.yuli.yulight.usage.ModelUsage;
 import com.yuli.yulight.web.ApiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -21,12 +23,43 @@ public class RunService {
     private final PlanService plans;
     private final EditorService editor;
     private final ToolRegistry tools;
+    private final AssetService assets;
+    private final ModelUsage usage;
 
-    RunService(JobStore store, PlanService plans, EditorService editor, ToolRegistry tools) {
+    RunService(JobStore store, PlanService plans, EditorService editor, ToolRegistry tools,
+               AssetService assets, ModelUsage usage) {
         this.store = store;
         this.plans = plans;
         this.editor = editor;
         this.tools = tools;
+        this.assets = assets;
+        this.usage = usage;
+    }
+
+    /** 仅查询当前账号的文生图历史。无效页大小和非本人生成任务的游标均返回 400。 */
+    @Transactional(readOnly = true)
+    public GenerationPage generations(String owner, int limit, String before) {
+        if (limit < 1 || limit > 30) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_LIMIT", "每页记录数应为 1 至 30");
+        }
+        var items = store.generations(owner, before == null ? null : parseCursor(before), limit + 1);
+        if (items.size() <= limit) {
+            return new GenerationPage(items, null);
+        }
+        return new GenerationPage(items.subList(0, limit), items.get(limit - 1).runId());
+    }
+
+    private static UUID parseCursor(String before) {
+        UUID cursor;
+        try {
+            cursor = UUID.fromString(before);
+        } catch (IllegalArgumentException exception) {
+            throw JobStore.invalidCursor();
+        }
+        if (!cursor.toString().equalsIgnoreCase(before)) {
+            throw JobStore.invalidCursor();
+        }
+        return cursor;
     }
 
     /** 将文生图请求写入后台队列。 */
@@ -37,22 +70,21 @@ public class RunService {
                 || count < 1 || count > 4) {
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_GENERATION", "填写不超过 2000 字的提示词，并选择 1 至 4 张候选图");
         }
+        assets.requireRoom(owner);
         UUID id = store.createRun(owner, null, null, null, "GENERATION",
                 new GenerationRequest(request.prompt().strip(), count));
+        usage.queue(owner, ModelUsage.Kind.GENERATION, count, id);
         return store.event(owner, id);
     }
 
-    /** 校验项目版本和工具参数后提交单步工具任务。 */
+    /** 仅允许操作本人作品。锁定修订号并校验目标、工具参数和图层数量后才将单步任务入队。 */
     @Transactional
     public RunView executeTool(String owner, UUID projectId, ToolRequest request) {
         var project = editor.lockAtRevision(owner, projectId, request.baseRevision());
-        if (request.layerId() == null || project.document().layers().stream().noneMatch(layer -> layer.id().equals(request.layerId()))) {
-            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "LAYER_NOT_FOUND", "请选择需要编辑的图层");
-        }
         if (request.toolId() == null || request.params() == null) {
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_TOOL_REQUEST", "请输入工具和参数");
         }
-        tools.validate(request.toolId(), request.params());
+        tools.validateManualStep(owner, project.document(), request.layerId(), request.toolId(), request.params());
         var step = new PlanStep("manual", request.toolId(), request.layerId(), request.params(), List.of());
         UUID id = store.createRun(owner, projectId, null, request.baseRevision(), "TOOL", step);
         return store.event(owner, id);
@@ -72,6 +104,11 @@ public class RunService {
         return store.event(owner, id);
     }
 
+    /** 查询当前账号仍在排队或执行的所有任务快照。 */
+    public List<RunView> active(String owner) {
+        return store.active(owner);
+    }
+
     /** 查询当前账号的运行快照和最新事件序号。 */
     public RunView get(String owner, UUID runId) {
         return store.view(owner, runId);
@@ -81,8 +118,17 @@ public class RunService {
     @Transactional
     public RunView retry(String owner, UUID runId) {
         var run = authorizedLock(owner, runId);
+        if (RegionRuns.isRegion(run.kind())) {
+            throw new ApiException(HttpStatus.CONFLICT, "RUN_NOT_RETRYABLE", "请重新框选并确认后再生成候选");
+        }
         if (!run.status().equals("FAILED")) {
             throw new ApiException(HttpStatus.CONFLICT, "RUN_NOT_RETRYABLE", "当前运行状态无法重试");
+        }
+        if ("GENERATION".equals(run.kind()) && !Boolean.TRUE.equals(store.database().queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM job WHERE run_id = ? AND provider_ticket IS NOT NULL)
+                """, Boolean.class, runId))) {
+            assets.requireRoom(owner);
+            usage.queue(owner, ModelUsage.Kind.GENERATION, store.payload(run, GenerationRequest.class).count(), runId);
         }
         if (run.projectId() != null) {
             editor.lockAtRevision(owner, run.projectId(), run.expectedRevision());
@@ -104,8 +150,13 @@ public class RunService {
     @Transactional
     public RunView cancel(String owner, UUID runId) {
         var run = authorizedLock(owner, runId);
-        if (List.of("SUCCEEDED", "CANCELLED", "CONFLICTED").contains(run.status())) {
+        if (List.of("SUCCEEDED", "CANCELLED", "CONFLICTED", "DISCARDED").contains(run.status())) {
             return get(owner, runId);
+        }
+        if (RegionRuns.CLOUD.equals(run.kind()) && List.of("QUEUED", "RUNNING").contains(run.status())
+                && Boolean.TRUE.equals(store.database().queryForObject(
+                "SELECT provider_intent FROM job WHERE run_id = ? AND position = 0", Boolean.class, runId))) {
+            throw new ApiException(HttpStatus.CONFLICT, "REGION_SUBMITTED", "云端已提交，无法撤回。可在完成后放弃候选");
         }
         store.database().update("UPDATE job SET status = 'CANCELLED' WHERE run_id = ? AND status <> 'SUCCEEDED'", runId);
         if (run.planId() != null) {

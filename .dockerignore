@@ -6,6 +6,7 @@
 **/application-local.*
 **/*.log
 **/*.dump
+/public.sql
 backup
 .idea
 **/.idea

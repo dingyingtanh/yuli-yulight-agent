@@ -1,53 +1,28 @@
 import { Focus, ImagePlus, Minus, Plus, Scan, Upload } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { Group, Image, Layer as KonvaLayer, Rect, Stage } from 'react-konva';
-import { assetContent } from './api';
-import type { CanvasDocument, Layer, Project } from './types';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type Konva from 'konva';
+import { Group, Image, Layer as KonvaLayer, Line, Rect, Stage, Transformer } from 'react-konva';
+import { CropOverlay } from './CropOverlay';
+import type { CropDraft } from './CropPanel';
+import type { CropRect } from './crop';
+import { geometry, hasChanged, layerCenter, snapCenter, type LayerGeometry } from './geometry';
+import { loadImage } from './rendering';
+import type { CanvasDocument, Layer } from './types';
 import { placedViewport, zoomAt, type Viewport } from './viewport';
 
-export function loadImage(assetId: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new window.Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('图片加载失败，请重新登录或刷新页面'));
-    image.src = assetContent(assetId);
-  });
-}
+type Gesture = { node: Konva.Node; start: LayerGeometry; revision: number };
+type Guides = { vertical: boolean; horizontal: boolean };
+type Commit = (id: string, next: LayerGeometry, moveOnly: boolean) => void;
 
-export async function exportPng(project: Project) {
-  const canvas = document.createElement('canvas');
-  canvas.width = project.document.width;
-  canvas.height = project.document.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('当前浏览器无法导出画布');
-  const sources = await Promise.all(project.document.layers.filter((layer) => layer.visible).map(async (layer) => ({
-    layer, image: await loadImage(layer.assetId),
-  })));
-  for (const { layer, image } of sources) {
-    ctx.save();
-    ctx.translate(layer.x, layer.y);
-    ctx.rotate(layer.rotation * Math.PI / 180);
-    ctx.drawImage(image, 0, 0);
-    ctx.restore();
-  }
-  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => {
-    if (result) resolve(result);
-    else reject(new Error('无法生成 PNG，请降低图片分辨率后重试'));
-  }, 'image/png'));
-  const href = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = href;
-  link.download = `${project.title.replace(/[<>:"/\\|?*]/g, '_')}.png`;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
-}
-
-function CanvasLayer({ layer, selected, movable, onSelect, onMove }: {
+function CanvasLayer({ layer, movable, selected, onSelect, onNode, onStart, onMove, onEnd }: {
   layer: Layer;
-  selected: boolean;
   movable: boolean;
+  selected: boolean;
   onSelect: (id: string) => void;
-  onMove: (id: string, x: number, y: number) => void;
+  onNode: (node: Konva.Image | null) => void;
+  onStart: (node: Konva.Node, layer: Layer) => void;
+  onMove: (node: Konva.Node) => void;
+  onEnd: (node: Konva.Node, moveOnly: boolean) => void;
 }) {
   const [image, setImage] = useState<{ id: string; element: HTMLImageElement }>();
   useEffect(() => {
@@ -57,23 +32,75 @@ function CanvasLayer({ layer, selected, movable, onSelect, onMove }: {
     }).catch(() => undefined);
     return () => { ignore = true; };
   }, [layer.assetId]);
-  if (!layer.visible || image?.id !== layer.assetId) return null;
-  return <Image image={image.element} x={layer.x} y={layer.y} rotation={layer.rotation}
-    stroke={selected ? '#cced83' : undefined} strokeWidth={selected ? 1 : 0} strokeScaleEnabled={false}
-    draggable={movable} onClick={() => onSelect(layer.id)} onTap={() => onSelect(layer.id)}
-    onDragEnd={(event) => {
-      onSelect(layer.id);
-      onMove(layer.id, Math.round(event.target.x()), Math.round(event.target.y()));
-      event.target.position({ x: layer.x, y: layer.y });
+  if (image?.id !== layer.assetId) return null;
+  return <Image ref={selected ? onNode : undefined} id={layer.id} image={image.element}
+    {...geometry(layer)} opacity={layer.opacity ?? 1} draggable={movable && !layer.locked}
+    onClick={() => onSelect(layer.id)} onTap={() => onSelect(layer.id)}
+    onDragStart={(event) => onStart(event.currentTarget, layer)}
+    onDragMove={(event) => onMove(event.currentTarget)}
+    onDragEnd={(event) => onEnd(event.currentTarget, true)}
+    onTransformStart={(event) => onStart(event.currentTarget, layer)}
+    onTransformEnd={(event) => onEnd(event.currentTarget, false)} />;
+}
+
+function readGeometry(node: Konva.Node): LayerGeometry {
+  // 去除 Konva 矩阵分解产生的尾差，避免边界倍率被误判为越界。
+  const clean = (value: number) => Number(value.toFixed(10));
+  return { x: clean(node.x()), y: clean(node.y()), scaleX: clean(node.scaleX()),
+    scaleY: clean(node.scaleY()), rotation: clean(node.rotation()) % 360 };
+}
+
+// 变换框放在视图组外，锚点和旋转手柄始终使用屏幕像素，图像本身仍受画布边界裁切。
+function Handles({ image, scale, transformer }: {
+  image: Konva.Image;
+  scale: number;
+  transformer: React.RefObject<Konva.Transformer | null>;
+}) {
+  useLayoutEffect(() => {
+    const controls = transformer.current!;
+    controls.nodes([image]);
+    return () => { controls.detach(); };
+  }, [image, transformer]);
+  return <Transformer ref={transformer} flipEnabled={false} keepRatio shiftBehavior="inverted"
+    anchorSize={10} anchorCornerRadius={2} anchorFill="#eaffb8" anchorStroke="#374d25"
+    borderStroke="#d2f184" borderStrokeWidth={1.25} rotateAnchorOffset={22}
+    rotationSnaps={[0, 90, 180, 270]} rotationSnapTolerance={4}
+    anchorStyleFunc={(anchor) => {
+      anchor.hitStrokeWidth(9);
+      if (anchor.hasName('rotater')) {
+        anchor.cornerRadius(8);
+        anchor.fill('#d2f184');
+      }
+    }}
+    boundBoxFunc={(previous, next) => {
+      const sx = next.width / (image.width() * scale);
+      const sy = next.height / (image.height() * scale);
+      return sx >= 0.01 && sx <= 100 && sy >= 0.01 && sy <= 100 ? next : previous;
     }} />;
 }
 
-export function CanvasPane({ current, original, selected, onSelect, onMove, onUpload, onGenerate, busy }: {
+function CenterGuides({ canvas, scale, guides }: { canvas: CanvasDocument; scale: number; guides: Guides }) {
+  const { width, height } = canvas;
+  const style = { stroke: '#70e9f4', strokeWidth: 1.4 / scale, dash: [6 / scale, 3 / scale], listening: false };
+  return <>
+    {guides.vertical && <Line points={[width / 2, 0, width / 2, height]} {...style} />}
+    {guides.horizontal && <Line points={[0, height / 2, width, height / 2]} {...style} />}
+  </>;
+}
+
+/** 按作品坐标预览变换或裁剪。变换松手时只提交一次，取消或修订变化时丢弃本地手势。 */
+export function CanvasPane({ current, original, revision, compare, onCompare, selected, onSelect, onCommit,
+  crop, onCrop, onUpload, onGenerate, busy }: {
   current?: CanvasDocument;
   original?: CanvasDocument;
+  revision: number;
+  compare: boolean;
+  onCompare: (showOriginal: boolean) => void;
   selected?: string;
   onSelect: (id: string) => void;
-  onMove: (id: string, x: number, y: number) => void;
+  onCommit: Commit;
+  crop?: CropDraft;
+  onCrop: (rect: CropRect) => void;
   onUpload: () => void;
   onGenerate: () => void;
   busy: boolean;
@@ -81,8 +108,11 @@ export function CanvasPane({ current, original, selected, onSelect, onMove, onUp
   const bay = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 1, height: 1 });
   const [adjusted, setAdjusted] = useState<Viewport>();
-  const [compare, setCompare] = useState(false);
   const [pan, setPan] = useState(false);
+  const [image, setImage] = useState<Konva.Image | null>(null);
+  const [guides, setGuides] = useState<Guides>();
+  const transformer = useRef<Konva.Transformer>(null);
+  const gesture = useRef<Gesture | null>(null);
 
   useEffect(() => {
     const element = bay.current;
@@ -95,21 +125,89 @@ export function CanvasPane({ current, original, selected, onSelect, onMove, onUp
   }, []);
 
   const canvas = compare && original ? original : current;
-  const fit = canvas ? placedViewport(size, canvas) : undefined;
+  const active = canvas?.layers.find((layer) => layer.id === selected);
+  const isolated = crop?.tool === 'crop' && active ? geometry(active) : undefined;
+  const editable = !pan && !compare && !busy && !crop;
+  let fit = canvas ? placedViewport(size, canvas, !!crop) : undefined;
+  if (crop && isolated) {
+    const angle = isolated.rotation * Math.PI / 180;
+    const width = crop.bounds.width * isolated.scaleX;
+    const height = crop.bounds.height * isolated.scaleY;
+    const { scale } = placedViewport(size, {
+      width: Math.abs(width * Math.cos(angle)) + Math.abs(height * Math.sin(angle)),
+      height: Math.abs(width * Math.sin(angle)) + Math.abs(height * Math.cos(angle)),
+    }, true);
+    const center = layerCenter(isolated, crop.bounds);
+    fit = { x: size.width / 2 - center.x * scale, y: size.height / 2 - center.y * scale, scale };
+  }
   const view = adjusted ?? fit;
+  useLayoutEffect(() => {
+    setAdjusted(undefined);
+    setPan(false);
+  }, [canvas?.width, canvas?.height, crop?.tool]);
+
+  useLayoutEffect(() => {
+    function cancel() {
+      const current = gesture.current;
+      if (!current) return;
+      gesture.current = null;
+      transformer.current?.stopTransform();
+      current.node.stopDrag();
+      current.node.setAttrs(current.start);
+      setGuides(undefined);
+    }
+    function escape(event: KeyboardEvent) { if (event.key === 'Escape') cancel(); }
+    window.addEventListener('keydown', escape);
+    window.addEventListener('blur', cancel);
+    window.addEventListener('pointercancel', cancel, true);
+    window.addEventListener('touchcancel', cancel, true);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('blur', cancel);
+      window.removeEventListener('pointercancel', cancel, true);
+      window.removeEventListener('touchcancel', cancel, true);
+      cancel();
+    };
+  }, [revision, editable]);
+
+  function start(node: Konva.Node, layer: Layer) {
+    if (!editable || layer.locked) return;
+    gesture.current = { node, start: geometry(layer), revision };
+    onSelect(layer.id);
+  }
+
+  function move(node: Konva.Node) {
+    if (!view || !canvas || gesture.current?.node !== node) return;
+    const point = snapCenter(readGeometry(node), node.size(), canvas, view.scale);
+    node.position({ x: point.x, y: point.y });
+    setGuides({ vertical: point.vertical, horizontal: point.horizontal });
+  }
+
+  function finish(node: Konva.Node, moveOnly: boolean) {
+    const current = gesture.current;
+    if (current?.node !== node) return;
+    gesture.current = null;
+    setGuides(undefined);
+    const next = readGeometry(node);
+    node.setAttrs(current.start);
+    if (editable && current.revision === revision && hasChanged(current.start, next)) {
+      onCommit(node.id(), next, moveOnly);
+    }
+  }
+
   function changeZoom(factor: number, point = { x: size.width / 2, y: size.height / 2 }) {
-    if (!view || !fit) return;
-    const nextScale = Math.min(Math.max(3, fit.scale), Math.max(fit.scale / 4, view.scale * factor));
+    if (!view || !fit || gesture.current) return;
+    const nextScale = Math.min(3 * Math.max(1, fit.scale), Math.max(fit.scale / 4, view.scale * factor));
     setAdjusted(zoomAt(view, nextScale, point));
   }
 
   return <section className="canvas-pane" aria-label="图片画布">
     <div className="canvas-top">
-      <span className="canvas-label"><Scan size={15} /> 画布</span>
+      <span className="canvas-label"><Scan size={15} /> {crop ? (isolated ? '裁剪图层' : '裁剪画布') : '画布'}</span>
       <div className="canvas-actions">
         <button className="icon-text quiet" onClick={() => setPan(!pan)} disabled={!canvas} aria-pressed={pan}>平移</button>
-        <button className="icon-text quiet" onClick={() => { setCompare(!compare); setAdjusted(undefined); }}
-          disabled={!original || !current || original === current} aria-pressed={compare}>{compare ? '显示当前' : '编辑前'}</button>
+        <button className="icon-text quiet" onClick={() => { onCompare(!compare); setAdjusted(undefined); }}
+          disabled={!!crop || !original || !current || original === current} aria-pressed={compare}>{compare ? '显示当前' : '编辑前'}</button>
       </div>
     </div>
     <div className={`canvas-bay${pan ? ' pan' : ''}`} ref={bay}>
@@ -123,12 +221,23 @@ export function CanvasPane({ current, original, selected, onSelect, onMove, onUp
             onDragEnd={(event) => {
               if (event.target === event.currentTarget) setAdjusted({ ...view, x: event.target.x(), y: event.target.y() });
             }}>
-            <Rect width={canvas.width} height={canvas.height} fill="#212523" stroke="#4a534b" strokeScaleEnabled={false} />
-            <Group clipX={0} clipY={0} clipWidth={canvas.width} clipHeight={canvas.height} listening={!pan && !compare}>
-              {canvas.layers.map((layer) => <CanvasLayer key={layer.id} layer={layer} selected={!compare && layer.id === selected}
-                movable={!pan && !compare && !busy} onSelect={onSelect} onMove={onMove} />)}
+            {!isolated && <Rect width={canvas.width} height={canvas.height} fill="#212523" stroke="#4a534b" strokeScaleEnabled={false} />}
+            {pan && isolated && crop && <Rect {...isolated} {...crop.bounds} fill="transparent" />}
+            <Group clipWidth={isolated ? undefined : canvas.width} clipHeight={isolated ? undefined : canvas.height}
+              listening={!pan && !compare && !crop}>
+              {canvas.layers.filter((layer) => isolated ? layer.id === selected : layer.visible).map((layer) => (
+                <CanvasLayer key={layer.id} layer={layer} selected={layer.id === selected} onNode={setImage}
+                  movable={editable} onSelect={onSelect} onStart={start} onMove={move} onEnd={finish} />
+              ))}
             </Group>
+            {guides && <CenterGuides canvas={canvas} guides={guides} scale={view.scale} />}
+            {crop && <Group listening={!pan && !busy}>
+              <CropOverlay layer={isolated} rect={crop.rect} bounds={crop.bounds} ratio={crop.ratio}
+                viewScale={view.scale} onChange={onCrop} />
+            </Group>}
           </Group>
+          {editable && image && image.id() === selected && active?.visible && !active.locked &&
+            <Handles image={image} scale={view.scale} transformer={transformer} />}
         </KonvaLayer>
       </Stage> : <div className="canvas-empty">
         <div className="canvas-art" aria-hidden="true"><ImagePlus size={42} strokeWidth={1.25} /></div>

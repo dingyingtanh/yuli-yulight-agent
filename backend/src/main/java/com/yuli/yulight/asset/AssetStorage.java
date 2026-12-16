@@ -16,5 +16,8 @@ interface AssetStorage {
 
     byte[] read(String key);
 
+    /** 返回对象元数据中的字节数，不读取图片内容。 */
+    long size(String key);
+
     void delete(String key);
 }

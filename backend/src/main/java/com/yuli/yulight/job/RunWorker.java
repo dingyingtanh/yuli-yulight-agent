@@ -3,9 +3,13 @@ package com.yuli.yulight.job;
 import com.yuli.yulight.asset.AssetService;
 import com.yuli.yulight.editor.CanvasDocument;
 import com.yuli.yulight.editor.EditorService;
+import com.yuli.yulight.editor.RegionEdit;
+import com.yuli.yulight.editor.RegionProcessor;
+import com.yuli.yulight.provider.GenerationResult;
 import com.yuli.yulight.provider.ImageProvider;
 import com.yuli.yulight.provider.ProviderException;
 import com.yuli.yulight.tool.ToolRegistry;
+import com.yuli.yulight.usage.ModelUsage;
 import com.yuli.yulight.web.ApiException;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -15,6 +19,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.awt.image.BufferedImage;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -39,19 +44,25 @@ class RunWorker {
     private final AssetService assets;
     private final ToolRegistry tools;
     private final ImageProvider images;
+    private final RegionProcessor regions;
+    private final RegionRuns regionRuns;
+    private final ModelUsage usage;
     private final ExecutorService workers = Executors.newFixedThreadPool(PARALLELISM, Thread.ofPlatform().name("editor-job-", 0).factory());
     private final ScheduledExecutorService heartbeats = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("editor-job-renew").factory());
     private final Semaphore slots = new Semaphore(PARALLELISM);
 
     RunWorker(JobStore store, TransactionTemplate transactions, EditorService editor, AssetService assets,
-              ToolRegistry tools, ImageProvider images) {
+              ToolRegistry tools, ImageProvider images, RegionProcessor regions, RegionRuns regionRuns, ModelUsage usage) {
         this.store = store;
         this.transactions = transactions;
         this.editor = editor;
         this.assets = assets;
         this.tools = tools;
         this.images = images;
+        this.regions = regions;
+        this.regionRuns = regionRuns;
+        this.usage = usage;
     }
 
     @Scheduled(fixedDelayString = "${yulight.jobs.poll-delay-ms:350}")
@@ -85,7 +96,9 @@ class RunWorker {
             if (run == null) {
                 return;
             }
-            if (run.kind().equals("GENERATION")) {
+            if (RegionRuns.isRegion(run.kind())) {
+                region(run, claim);
+            } else if (run.kind().equals("GENERATION")) {
                 generate(run, claim);
             } else {
                 edit(run, claim);
@@ -134,6 +147,9 @@ class RunWorker {
             throw RunService.revisionConflict(project.revision());
         }
         var step = store.step(run, claim.position());
+        if (run.planId() != null) {
+            tools.requirePlanTool(step.toolId());
+        }
         CanvasDocument document = tools.execute(run.owner(), project, step.layerId(), step.toolId(), step.params());
         var before = project.document().layers().stream().filter(layer -> layer.id().equals(step.layerId())).findFirst();
         List<UUID> outputs = document.layers().stream().filter(layer -> layer.id().equals(step.layerId()))
@@ -144,7 +160,8 @@ class RunWorker {
                 if (current == null) {
                     return;
                 }
-                var version = editor.commit(current.owner(), current.projectId(), current.expectedRevision(), document);
+                var version = editor.commitStep(current.owner(), current.projectId(), current.expectedRevision(), document,
+                        step.toolId(), current.planId() == null ? null : current.id(), claim.position() + 1);
                 store.database().update("UPDATE run SET expected_revision = ? WHERE id = ?", version.revision(), current.id());
                 completeEdit(current, claim, version.revision());
             });
@@ -174,39 +191,108 @@ class RunWorker {
         store.event(run.owner(), run.id());
     }
 
-    private void generate(JobStore.RunData run, JobStore.Claim claim) {
+    private void region(JobStore.RunData run, JobStore.Claim claim) {
+        var request = store.payload(run, RegionEdit.class);
+        RegionProcessor.Prepared input;
+        BufferedImage output;
+        if (RegionRuns.CLOUD.equals(run.kind())) {
+            if (!canContactProvider(run, claim)) return;
+            // 重启后重新核对开关与供应商，禁止把本地任务改送云端。
+            regionRuns.requireCloud(request);
+            GenerationResult result;
+            UUID usageId;
+            if (claim.providerTicket() == null) {
+                assets.requireRoom(run.owner());
+                input = regions.prepare(run.owner(), run.projectId(), request);
+                usageId = transactions.execute(transaction -> {
+                    if (active(claim) == null) return null;
+                    editor.lockAtRevision(run.owner(), run.projectId(), request.baseRevision());
+                    return prepareSubmission(claim, ModelUsage.Kind.REGION_CLOUD, 1);
+                });
+                if (usageId == null) return;
+                result = input.submit(images);
+            } else {
+                usageId = claim.modelUsageId();
+                result = pollExisting(claim);
+                if (result == null) return;
+                input = null;
+            }
+            if (result.images().isEmpty()) {
+                String ticket = claim.providerTicket() == null ? result.ticket() : claim.providerTicket();
+                if (ticket == null || ticket.isBlank()) {
+                    fail(claim, "NEEDS_RECONCILIATION", "未收到有效的云端任务编号，请核对百炼记录");
+                    return;
+                }
+                schedulePoll(claim, ticket, 5);
+                return;
+            }
+            recordImageUsage(usageId, result);
+            if (result.images().size() != 1) {
+                fail(claim, "FAILED", "框选编辑只能返回一张候选图");
+                return;
+            }
+            if (input == null) input = regions.prepare(run.owner(), run.projectId(), request);
+            output = input.composite(result.images().getFirst());
+        } else {
+            input = regions.prepare(run.owner(), run.projectId(), request);
+            output = input.local();
+        }
+        var prepared = input;
+        transactions.executeWithoutResult(transaction -> {
+            var current = active(claim);
+            if (current == null) return;
+            editor.lockAtRevision(run.owner(), run.projectId(), request.baseRevision());
+            var id = regions.save(prepared, output);
+            setOutputs(current.id(), List.of(id));
+            finishJob(claim, "SUCCEEDED");
+            store.changeStatus(current, "SUCCEEDED", "候选已生成，选区外像素校验通过");
+            store.event(current.owner(), current.id());
+        });
+    }
+
+    private boolean canContactProvider(JobStore.RunData run, JobStore.Claim claim) {
         if (claim.providerIntent() && claim.providerTicket() == null) {
             fail(claim, "NEEDS_RECONCILIATION", "上次模型提交结果未知，可以取消该运行");
-            return;
+            return false;
         }
         Instant submissionStarted = (claim.providerStartedAt() == null ? run.createdAt() : claim.providerStartedAt()).toInstant();
         if (claim.providerTicket() != null && Duration.between(submissionStarted, Instant.now()).compareTo(PROVIDER_DEADLINE) >= 0) {
             fail(claim, "NEEDS_RECONCILIATION", "等待模型结果已超时，可以取消该运行");
-            return;
+            return false;
         }
-        if (!images.safeToRepeatSubmission() && claim.providerTicket() == null
-                && !Boolean.TRUE.equals(transactions.execute(transaction -> recordIntent(claim)))) {
-            return;
-        }
+        return true;
+    }
+
+    private void generate(JobStore.RunData run, JobStore.Claim claim) {
+        if (!canContactProvider(run, claim)) return;
         var request = store.payload(run, RunService.GenerationRequest.class);
-        var result = claim.providerTicket() == null
-                ? images.submit(request.prompt(), request.count()) : images.poll(claim.providerTicket());
-        if (result.images().isEmpty() && result.ticket() != null) {
-            schedulePoll(claim, result.ticket(), 5);
+        UUID usageId;
+        GenerationResult result;
+        if (claim.providerTicket() == null) {
+            assets.requireRoom(run.owner());
+            usageId = transactions.execute(transaction -> prepareSubmission(claim, ModelUsage.Kind.GENERATION, request.count()));
+            if (usageId == null) return;
+            result = images.submit(request.prompt(), request.count());
+        } else {
+            usageId = claim.modelUsageId();
+            result = pollExisting(claim);
+            if (result == null) return;
+        }
+        String ticket = claim.providerTicket() == null ? result.ticket() : claim.providerTicket();
+        if (result.images().isEmpty() && ticket != null) {
+            schedulePoll(claim, ticket, 5);
             return;
         }
         if (result.images().isEmpty()) {
             fail(claim, "FAILED", "模型没有返回候选图");
             return;
         }
+        recordImageUsage(usageId, result);
         transactions.executeWithoutResult(transaction -> {
-            List<UUID> candidates = result.images().stream().limit(request.count())
-                    .map(bytes -> assets.create(run.owner(), bytes).id()).toList();
             var current = active(claim);
-            if (current == null) {
-                transaction.setRollbackOnly();
-                return;
-            }
+            if (current == null) return;
+            List<UUID> candidates = result.images().stream().limit(request.count())
+                    .map(bytes -> assets.createGenerated(run.owner(), bytes).id()).toList();
             setOutputs(current.id(), candidates);
             finishJob(claim, "SUCCEEDED");
             store.changeStatus(current, "SUCCEEDED", "候选图已生成");
@@ -214,13 +300,38 @@ class RunWorker {
         });
     }
 
-    private boolean recordIntent(JobStore.Claim claim) {
-        if (active(claim) == null) {
-            return false;
+    private GenerationResult pollExisting(JobStore.Claim claim) {
+        try {
+            return images.poll(claim.providerTicket());
+        } catch (ProviderException exception) {
+            // 查询失败后继续使用原任务编号，并沿用供应商查询期限。
+            if (exception.terminalFailure()) throw exception;
+            schedulePoll(claim, claim.providerTicket(), 8);
+            return null;
         }
-        store.database().update("UPDATE job SET provider_intent = true, provider_started_at = now() WHERE run_id = ? AND position = ?",
-                claim.runId(), claim.position());
-        return true;
+    }
+
+    private void recordImageUsage(UUID usageId, GenerationResult result) {
+        if (usageId == null) return;
+        Integer measured = result.generatedCount();
+        usage.finishImage(usageId, measured == null ? result.images().size() : measured);
+    }
+
+    // 只在提交新请求前记录模型，持票查询时保留原始标识，即使服务已切换模型配置。
+    private UUID prepareSubmission(JobStore.Claim claim, ModelUsage.Kind kind, int units) {
+        var current = active(claim);
+        if (current == null) return null;
+        String model = images.modelName();
+        UUID usageId = usage.startImage(current.owner(), kind, units, current.id(), model);
+        store.database().update("UPDATE run SET generation_model = ? WHERE id = ?", model, claim.runId());
+        store.database().update("UPDATE job SET model_usage_id = ? WHERE run_id = ? AND position = ?",
+                usageId, claim.runId(), claim.position());
+        if (RegionRuns.CLOUD.equals(current.kind()) || !images.safeToRepeatSubmission()) {
+            store.database().update("""
+                    UPDATE job SET provider_intent = true, provider_started_at = now() WHERE run_id = ? AND position = ?
+                    """, claim.runId(), claim.position());
+        }
+        return usageId;
     }
 
     private void schedulePoll(JobStore.Claim claim, String ticket, int seconds) {
@@ -255,7 +366,8 @@ class RunWorker {
             finishJob(claim, status);
             if (clearProvider) {
                 store.database().update("""
-                        UPDATE job SET provider_intent = false, provider_ticket = NULL, provider_started_at = NULL
+                        UPDATE job SET provider_intent = false, provider_ticket = NULL, provider_started_at = NULL,
+                            model_usage_id = NULL
                         WHERE run_id = ? AND position = ?
                         """, claim.runId(), claim.position());
             }

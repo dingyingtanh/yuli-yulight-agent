@@ -99,6 +99,19 @@ final class S3AssetStorage implements AssetStorage {
     }
 
     @Override
+    public long size(String key) {
+        // 管理端按小批盘点，限制每个元数据请求的最长等待时间。
+        var response = client.headObject(request -> request.bucket(bucket).key(key)
+                .overrideConfiguration(settings -> settings.apiCallAttemptTimeout(Duration.ofSeconds(2))
+                        .apiCallTimeout(Duration.ofSeconds(3))));
+        Long bytes = response.contentLength();
+        if (bytes == null) {
+            throw new IllegalStateException("素材存储未返回对象大小");
+        }
+        return bytes;
+    }
+
+    @Override
     public void delete(String key) {
         client.deleteObject(request -> request.bucket(bucket).key(key));
     }

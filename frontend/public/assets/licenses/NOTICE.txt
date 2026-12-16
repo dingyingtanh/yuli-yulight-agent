@@ -1,0 +1,13 @@
+郁光本地主体识别
+
+U²-NetP (U-2-Net) • Apache-2.0 • U2NET.txt
+https://github.com/xuebinqin/U-2-Net
+u2netp.onnx
+https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
+SHA-256 309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8
+
+rembg • MIT • rembg.txt
+https://github.com/danielgatis/rembg
+
+ONNX Runtime Web 1.22.0 • MIT • onnxruntime.txt
+https://github.com/microsoft/onnxruntime/tree/v1.22.0

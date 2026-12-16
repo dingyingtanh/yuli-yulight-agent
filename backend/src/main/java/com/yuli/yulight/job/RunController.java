@@ -13,9 +13,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.security.Principal;
+import java.util.List;
 import java.util.UUID;
 
 /** 提供文生图、编辑计划、后台运行和事件订阅接口。 */
@@ -35,6 +37,16 @@ public class RunController {
         this.plans = plans;
         this.events = events;
         this.idempotency = idempotency;
+    }
+
+    /**
+     * 按创建时间倒序查询当前登录账号的文生图记录。limit 默认为 8，范围为 1 至 30。
+     * 首次查询省略 before，后续传入上一页的 nextCursor。无效页大小或不可用游标返回 400。
+     */
+    @GetMapping("/generations")
+    public GenerationPage generations(Principal user, @RequestParam(defaultValue = "8") int limit,
+                                      @RequestParam(required = false) String before) {
+        return runs.generations(user.getName(), limit, before);
     }
 
     /** 提交文生图任务并返回运行地址。 */
@@ -60,8 +72,12 @@ public class RunController {
     public ResponseEntity<PlanService.PlanView> draft(Principal user, @PathVariable UUID projectId, @RequestBody PlanRequest request,
                                                     @RequestHeader(value = KEY, required = false) String key) {
         String owner = user.getName();
-        var plan = idempotency.execute(owner, "draft-" + projectId, key, request, PlanService.PlanView.class,
-                () -> plans.draft(owner, projectId, request.baseRevision(), request.instruction(), request.layerId()));
+        String scope = "draft-" + projectId;
+        var plan = idempotency.completed(owner, scope, key, request, PlanService.PlanView.class).orElseGet(() -> {
+            var draft = plans.prepareDraft(owner, projectId, request.baseRevision(), request.instruction(), request.layerId(), key);
+            return idempotency.execute(owner, scope, key, request, PlanService.PlanView.class,
+                    () -> plans.saveDraft(owner, draft));
+        });
         return ResponseEntity.created(URI.create("/api/v1/plans/" + plan.id())).body(plan);
     }
 
@@ -71,6 +87,20 @@ public class RunController {
         return plans.get(user.getName(), planId);
     }
 
+    /**
+     * 调整本人待确认计划，返回新草案。请求包含 baseRevision 和 changes，后者每项只接受 stepId 和完整 params。
+     * 原计划、目标图层及依赖不变。无权访问返回 404，修订或状态冲突返回 409，参数或步骤无效返回 422。
+     */
+    @PostMapping("/plans/{planId}/drafts")
+    public ResponseEntity<PlanService.PlanView> revise(Principal user, @PathVariable UUID planId,
+                                                      @RequestBody JsonNode request,
+                                                      @RequestHeader(value = KEY, required = false) String key) {
+        String owner = user.getName();
+        var draft = idempotency.execute(owner, "revise-" + planId, key, request, PlanService.PlanView.class,
+                () -> plans.revise(owner, planId, request));
+        return ResponseEntity.created(URI.create("/api/v1/plans/" + draft.id())).body(draft);
+    }
+
     /** 确认计划并排队，重复确认返回同一个运行。 */
     @PostMapping("/plans/{planId}/confirmations")
     public ResponseEntity<RunView> confirm(Principal user, @PathVariable UUID planId,
@@ -78,6 +108,12 @@ public class RunController {
         String owner = user.getName();
         return accepted(idempotency.execute(owner, "confirm-" + planId, key, planId, RunView.class,
                 () -> runs.confirm(owner, planId)));
+    }
+
+    /** 按创建时间倒序返回当前登录账号排队中和执行中的生图及编辑任务，供刷新页面后恢复订阅。 */
+    @GetMapping("/runs/active")
+    public List<RunView> active(Principal user) {
+        return runs.active(user.getName());
     }
 
     /** 从持久化运行数据读取当前快照。 */

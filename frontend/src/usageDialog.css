@@ -1,0 +1,113 @@
+.delete-dialog.usage-dialog {
+  width: min(55rem, 100% - 2rem);
+  max-height: calc(100dvh - 2rem);
+  padding: 1rem;
+}
+
+.usage-dialog[open] { display: flex; flex-direction: column; gap: .8rem; }
+.usage-heading, .usage-admin-heading, .usage-section-heading, .usage-storage-amount {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  min-width: 0;
+}
+.usage-heading { flex: none; }
+.usage-heading .inspector-title { margin: 0; }
+.usage-heading h2 svg, .usage-section h3 svg { color: var(--accent); }
+.usage-tabs { display: flex; gap: .4rem; flex: none; }
+.usage-tabs button { border: 1px solid var(--line); }
+.usage-content { min-height: 0; overflow: auto; padding: .1rem .2rem .2rem; }
+.usage-owner { color: var(--muted); overflow-wrap: anywhere; font-size: .8rem; }
+.usage-admin-heading { margin-bottom: .55rem; flex-wrap: wrap; }
+.usage-admin-heading button { margin-inline-start: auto; }
+.usage-feedback { display: flex; align-items: center; gap: .5rem; margin-bottom: .55rem; overflow-wrap: anywhere; }
+.usage-feedback button { flex: none; }
+
+.usage-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+.usage-section {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: .45rem;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: .75rem;
+  background: var(--surface);
+}
+.usage-section-heading { flex-wrap: wrap; }
+.usage-section h3 { font-size: .86rem; }
+.usage-section-heading h3 { display: flex; align-items: center; gap: .4rem; }
+.usage-daily { grid-column: 1 / -1; }
+.usage-daily-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; margin: 0; }
+.usage-daily-card { display: grid; align-content: start; gap: .35rem; min-width: 0; padding: .55rem; border-radius: 5px; background: var(--surface-dark); }
+.usage-daily-card dt { color: var(--muted); font-size: .75rem; }
+.usage-daily-card dd, .usage-data dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-daily-card dd { font-size: .8rem; }
+.usage-daily-card dd .usage-bar { margin-top: .25rem; }
+.usage-daily-card strong { font-size: 1rem; }
+.usage-bar { height: .27rem; border-radius: 1rem; background: var(--line); overflow: hidden; }
+.usage-bar > div { height: 100%; border-radius: inherit; background: var(--accent); }
+.usage-bar[data-full=true] > div { background: var(--danger); }
+.usage-amount { color: var(--accent); font-size: 1.3rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-storage-amount { justify-content: start; flex-wrap: wrap; }
+.usage-data { display: grid; gap: .23rem; margin: 0; font-size: .79rem; }
+.usage-data > div { display: flex; justify-content: space-between; gap: .4rem; }
+.usage-data dt { color: var(--muted); }
+.usage-data dd { text-align: right; }
+.usage-cost-exceptions { padding-top: .2rem; }
+
+.usage-admin {
+  display: grid;
+  grid-template-columns: minmax(9.5rem, 13rem) minmax(0, 1fr);
+  gap: .9rem;
+  align-items: start;
+}
+.usage-account-browser { min-width: 0; padding: .1rem .15rem 0; }
+.usage-account-list {
+  display: flex;
+  flex-direction: column;
+  gap: .31rem;
+  max-height: 23rem;
+  overflow: auto;
+  margin: 0;
+  padding: .1rem .24rem .25rem;
+  list-style: none;
+}
+.usage-account-row {
+  display: grid;
+  gap: .14rem;
+  width: 100%;
+  padding: .45rem .53rem;
+  text-align: left;
+  background: var(--surface-dark);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.usage-account-row[aria-pressed=true] { border-color: var(--accent); background: #303b2b; }
+.usage-account-row:hover:enabled { background: #333d34; }
+.usage-account-row strong { overflow-wrap: anywhere; font-size: .85rem; }
+.usage-account-pagination { display: flex; justify-content: space-between; }
+.usage-account-detail { display: grid; gap: .5rem; min-width: 0; }
+.usage-selected-account { overflow-wrap: anywhere; font-size: .92rem; }
+.usage-inventory button { align-self: start; }
+.usage-inventory .alert { overflow-wrap: anywhere; }
+
+@media (max-width: 710px) {
+  .delete-dialog.usage-dialog {
+    width: min(40rem, 100% - 1rem);
+    max-height: calc(100dvh - 1rem);
+    padding: .7rem;
+  }
+  .usage-admin { grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+  .usage-account-list { max-height: 11rem; }
+}
+
+@media (max-width: 445px) {
+  .usage-summary { grid-template-columns: minmax(0, 1fr); }
+  .usage-section { padding: .56rem; }
+  .usage-daily-grid { gap: .3rem; }
+  .usage-daily-card { padding: .32rem; }
+}

@@ -5,6 +5,7 @@
 !.env.example
 *.log
 *.dump
+/public.sql
 backup/
 application-local.yml
 application-local.yaml

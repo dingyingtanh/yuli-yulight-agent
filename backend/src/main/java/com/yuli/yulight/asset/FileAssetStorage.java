@@ -3,8 +3,10 @@ package com.yuli.yulight.asset;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
@@ -35,6 +37,19 @@ final class FileAssetStorage implements AssetStorage {
             return Files.readAllBytes(path(key));
         } catch (IOException ex) {
             throw new UncheckedIOException("读取素材失败", ex);
+        }
+    }
+
+    @Override
+    public long size(String key) {
+        try {
+            var attributes = Files.readAttributes(path(key), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isRegularFile()) {
+                throw new IllegalStateException("素材对象不是普通文件");
+            }
+            return attributes.size();
+        } catch (IOException ex) {
+            throw new UncheckedIOException("读取素材大小失败", ex);
         }
     }
 

@@ -159,6 +159,43 @@ class EditorPostgresTest {
     }
 
     @Test
+    void readsLegacyLayerDefaultsAndPreservesThemAcrossSaveUndoAndRedo() throws Exception {
+        var assets = context.getBean(AssetService.class);
+        var editor = context.getBean(EditorService.class);
+        var tools = context.getBean(ToolRegistry.class);
+        var jdbc = context.getBean(JdbcTemplate.class);
+        var asset = assets.create(OWNER, imageBytes());
+        var initial = editor.create(OWNER, asset.id(), "旧版作品");
+        assertEquals(2, initial.document().schemaVersion());
+        UUID layerId = initial.document().layers().getFirst().id();
+        // 显式写入升级前的 JSON，避免用新构造器模拟旧数据而错过反序列化问题。
+        String legacy = """
+                {"schemaVersion":1,"width":16,"height":12,"layers":[
+                  {"id":"%s","assetId":"%s","name":"旧图层","x":2,"y":-1,"rotation":30,"visible":false}]}
+                """.formatted(layerId, asset.id());
+        jdbc.update("UPDATE project_version SET document = CAST(? AS jsonb) WHERE project_id = ?", legacy, initial.id());
+        var old = editor.get(OWNER, initial.id());
+        assertEquals(1, old.document().schemaVersion());
+        var layer = old.document().layers().getFirst();
+        assertEquals(1.0, layer.scaleX());
+        assertEquals(1.0, layer.scaleY());
+        assertEquals(1.0, layer.opacity());
+        assertFalse(layer.locked());
+        assertFalse(layer.visible());
+
+        var edited = tools.execute(OWNER, old, layerId, "opacity", Map.of("opacity", 0));
+        editor.commit(OWNER, initial.id(), 1, edited);
+        var saved = editor.get(OWNER, initial.id()).document();
+        assertEquals(2, saved.schemaVersion());
+        assertEquals(edited.layers(), saved.layers());
+        assertEquals(0.0, saved.layers().getFirst().opacity());
+        assertEquals(old.document(), editor.history(OWNER, initial.id(), 2, true).document());
+        assertEquals(saved, editor.history(OWNER, initial.id(), 3, false).document());
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM project_version WHERE project_id = ?",
+                Integer.class, initial.id()));
+    }
+
+    @Test
     void croppedLayerReceivesANewAssetAndKeepsTheOriginal() throws Exception {
         var assets = context.getBean(AssetService.class);
         var editor = context.getBean(EditorService.class);

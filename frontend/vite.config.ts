@@ -5,6 +5,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
     plugins: [react()],
+    // 提前完成开发依赖预构建，避免首次创建抠图 Worker 时触发 Vite 整页刷新。
+    optimizeDeps: { include: ['onnxruntime-web/wasm'] },
     server: {
       proxy: {
         '/api': { target: env.VITE_API_TARGET || 'http://localhost:8080' },

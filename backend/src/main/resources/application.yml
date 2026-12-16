@@ -2,7 +2,7 @@ spring:
   application:
     name: yulight-editor
   profiles:
-    active: dev # 设置 SPRING_PROFILES_ACTIVE=prod 切换配置
+    active: prod # 设置 SPRING_PROFILES_ACTIVE=prod 切换配置
   datasource:
     hikari:
       connection-timeout: 5000

@@ -1,0 +1,14 @@
+{
+  "name": "yulight-selection-evaluation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "evaluate": "node evaluate.mjs && node sheets.mjs"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "onnxruntime-node": "1.22.0"
+  }
+}

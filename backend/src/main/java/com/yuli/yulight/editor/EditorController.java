@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 提供项目创建、删除、画布读取及历史操作。 */
+/** 提供项目管理、画布读取及历史操作。 */
 @RestController
 @RequestMapping("/api/v1/projects")
 class EditorController {
@@ -47,10 +47,29 @@ class EditorController {
         return editor.list(user.getName());
     }
 
+    /**
+     * 按名称子串搜索当前账号未删除的作品。limit 默认为 20，范围 1 至 50。
+     * 首次查询省略 before，后续使用相同 query 和上页的 nextCursor，参数无效时返回 400。
+     */
+    @GetMapping("/page")
+    ProjectPage page(Principal user, @RequestParam(defaultValue = "") String query,
+                     @RequestParam(required = false) String before, @RequestParam(defaultValue = "20") int limit) {
+        return editor.page(user.getName(), query, before, limit);
+    }
+
     /** 读取当前项目的画布快照和修订号。 */
     @GetMapping("/{projectId}")
     ProjectView get(Principal user, @PathVariable UUID projectId) {
         return editor.get(user.getName(), projectId);
+    }
+
+    /** 按 baseRevision 重命名自己的作品。名称无效返回 422，修订号变化或任务未结束返回 409。 */
+    @PostMapping("/{projectId}/rename")
+    ProjectView rename(Principal user, @PathVariable UUID projectId, @RequestBody RenameProject request,
+                       @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        String owner = user.getName();
+        return idempotency.execute(owner, "projects/" + projectId + "/rename", key, request, ProjectView.class,
+                () -> editor.rename(owner, projectId, request.baseRevision(), request.title()));
     }
 
     /** 按用户确认的修订号删除自己的作品。成功返回 204，版本变化或编辑任务未结束时返回 409。 */
@@ -82,6 +101,9 @@ class EditorController {
     }
 
     record CreateProject(UUID assetId, String title) {
+    }
+
+    record RenameProject(long baseRevision, String title) {
     }
 
     record AddLayer(UUID assetId, long baseRevision, String name) {

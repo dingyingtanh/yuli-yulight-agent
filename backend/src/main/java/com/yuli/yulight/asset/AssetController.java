@@ -43,7 +43,7 @@ class AssetController {
         byte[] bytes = file.getBytes();
         String owner = user.getName();
         AssetView asset = idempotency.execute(owner, "assets", key, AssetService.checksum(bytes), AssetView.class,
-                () -> assets.create(owner, bytes));
+                () -> assets.createUploaded(owner, bytes, file.getOriginalFilename()));
         return ResponseEntity.created(URI.create(asset.contentUrl())).body(asset);
     }
 

@@ -63,7 +63,7 @@ export function useRunUpdates(run: Run | undefined, onUpdate: (run: Run) => void
       pending = false;
       const fetchingFrom = streamVersion;
       try {
-        const snapshot = await api.run(id);
+        const snapshot = await api.run(id, AbortSignal.timeout(10_000));
         if (fetchingFrom === streamVersion) accept(snapshot);
       } catch (cause) {
         if (alive) error.current(cause);
@@ -74,11 +74,13 @@ export function useRunUpdates(run: Run | undefined, onUpdate: (run: Run) => void
     }
 
     subscribe(current.current?.lastEventSequence ?? 0);
+    window.addEventListener('online', refresh);
     const timer = window.setInterval(refresh, 2500);
     void refresh();
     return () => {
       alive = false;
       source?.close();
+      window.removeEventListener('online', refresh);
       window.clearInterval(timer);
     };
   }, [id, active]);

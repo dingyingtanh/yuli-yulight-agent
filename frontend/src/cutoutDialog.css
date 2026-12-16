@@ -1,0 +1,29 @@
+.cutout-action svg, .cutout-dialog header svg { color: var(--accent); }
+.cutout-dialog header h2 { flex-shrink: 0; }
+.cutout-dialog header small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cutout-dialog .cutout-stage { flex-shrink: 0; min-width: 0; }
+.cutout-message { display: grid; justify-items: center; gap: 1rem; line-height: 1.65; text-align: center; }
+.cutout-loading { padding: 2.75rem 1rem; }
+.cutout-controls {
+  display: flex; flex-direction: column; min-width: 0; gap: .95rem;
+  border: 0; margin: 0; padding: .3rem; font-size: .82rem;
+}
+.cutout-controls small { line-height: 1.7; }
+.cutout-switch, .cutout-row, .cutout-swatches { display: flex; align-items: center; gap: .4rem; }
+.cutout-switch { background: var(--surface-dark); border-radius: 7px; padding: .2rem; }
+.cutout-switch button, .cutout-row button { flex: 1; }
+.cutout-controls .icon-text { gap: .35rem; padding-inline: .35rem; }
+.cutout-controls label { display: block; min-width: 0; color: var(--muted); }
+.cutout-controls strong { float: right; font-variant-numeric: tabular-nums; color: var(--text); }
+.cutout-controls select { margin-top: .5rem; text-overflow: ellipsis; }
+.cutout-controls input[type=range] { margin: .4rem 0 0; padding: 0; height: 1.55rem; accent-color: var(--accent); }
+.cutout-swatches { gap: .65rem; padding-inline: .35rem; }
+.cutout-swatches button { width: 1.55rem; height: 1.55rem; border: 1px solid #ffffff45; border-radius: 50%; }
+.cutout-swatches button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cutout-swatches input[type=color] { width: 3rem; height: 2rem; padding: .1rem; cursor: pointer; margin-left: auto; }
+@media (max-width: 760px) {
+  .cutout-dialog .cutout-controls { gap: .6rem; }
+  .cutout-controls .cutout-row { gap: .1rem; }
+  .cutout-dialog footer.delete-actions { gap: .35rem; }
+  .cutout-dialog footer .button { gap: .25rem; padding-inline: .38rem; font-size: .78rem; }
+}

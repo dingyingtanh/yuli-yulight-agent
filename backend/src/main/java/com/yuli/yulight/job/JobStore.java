@@ -18,6 +18,26 @@ import java.util.UUID;
 @Repository
 class JobStore {
 
+    private static final String OWNED_RUNS = """
+            FROM run r LEFT JOIN asset a ON r.kind = 'GENERATION' AND a.owner_id = r.owner_id
+                AND a.id = (r.asset_ids ->> 0)::uuid
+            WHERE r.owner_id = ?
+            """;
+    private static final String VIEW_QUERY = """
+            SELECT r.id, r.status, r.last_event_sequence, r.project_id, r.plan_id, r.asset_ids::text, r.message,
+                CASE WHEN r.plan_id IS NULL THEN (r.status = 'SUCCEEDED')::int ELSE
+                    (SELECT count(*) FROM plan_step WHERE plan_id = r.plan_id AND status = 'SUCCEEDED') END AS completed,
+                CASE WHEN r.plan_id IS NULL THEN 1 ELSE
+                    (SELECT count(*) FROM plan_step WHERE plan_id = r.plan_id) END AS total,
+                r.generation_model, a.width, a.height, r.kind
+            """ + OWNED_RUNS;
+    private static final String GENERATION_QUERY = """
+            SELECT r.id, r.created_at, r.status, r.asset_ids::text, r.payload ->> 'prompt' AS prompt,
+                   (r.payload ->> 'count')::integer AS candidate_count, r.last_event_sequence,
+                   r.generation_model, a.width, a.height
+            """ + OWNED_RUNS + " AND r.kind = 'GENERATION'";
+    private static final String GENERATION_ORDER = " ORDER BY r.created_at DESC, r.id DESC LIMIT ?";
+
     private final JdbcTemplate database;
     private final ObjectMapper json;
 
@@ -41,14 +61,28 @@ class JobStore {
     }
 
     RunView view(String owner, UUID runId) {
-        return database.query("""
-                SELECT r.id, r.status, r.last_event_sequence, r.project_id, r.plan_id, r.asset_ids::text, r.message,
-                    CASE WHEN r.plan_id IS NULL THEN (r.status = 'SUCCEEDED')::int ELSE
-                        (SELECT count(*) FROM plan_step WHERE plan_id = r.plan_id AND status = 'SUCCEEDED') END AS completed,
-                    CASE WHEN r.plan_id IS NULL THEN 1 ELSE
-                        (SELECT count(*) FROM plan_step WHERE plan_id = r.plan_id) END AS total
-                FROM run r WHERE r.id = ? AND r.owner_id = ?
-                """, this::viewRow, runId, owner).stream().findFirst().orElseThrow(JobStore::notFound);
+        return database.query(VIEW_QUERY + " AND r.id = ?", this::viewRow, owner, runId)
+                .stream().findFirst().orElseThrow(JobStore::notFound);
+    }
+
+    List<RunView> active(String owner) {
+        return database.query(VIEW_QUERY + """
+                AND r.status IN ('QUEUED', 'RUNNING')
+                ORDER BY r.created_at DESC, r.id DESC
+                """, this::viewRow, owner);
+    }
+
+    List<GenerationPage.Item> generations(String owner, UUID before, int limit) {
+        if (before == null) {
+            return database.query(GENERATION_QUERY + GENERATION_ORDER, this::generationRow, owner, limit);
+        }
+        // 使用数据库原始时间和 ID 定位边界，避免浏览器时间精度和同一时刻的多条记录影响翻页。
+        var createdAt = database.query("""
+                SELECT created_at FROM run WHERE owner_id = ? AND kind = 'GENERATION' AND id = ?
+                """, (result, row) -> result.getObject(1, OffsetDateTime.class), owner, before)
+                .stream().findFirst().orElseThrow(JobStore::invalidCursor);
+        return database.query(GENERATION_QUERY + " AND (r.created_at, r.id) < (?, ?)" + GENERATION_ORDER,
+                this::generationRow, owner, createdAt, before, limit);
     }
 
     RunView event(String owner, UUID runId) {
@@ -98,9 +132,10 @@ class JobStore {
                 )
                 UPDATE job j SET status = 'RUNNING', lease_token = ?, lease_until = now() + interval '90 seconds',
                     attempts = attempts + 1 FROM ready WHERE j.run_id = ready.run_id AND j.position = ready.position
-                RETURNING j.run_id, j.position, j.provider_intent, j.provider_ticket, j.provider_started_at
+                RETURNING j.run_id, j.position, j.provider_intent, j.provider_ticket, j.provider_started_at, j.model_usage_id
                 """, (result, row) -> new Claim(result.getObject(1, UUID.class), result.getInt(2), token,
-                result.getBoolean(3), result.getString(4), result.getObject(5, OffsetDateTime.class)), token).stream().findFirst();
+                result.getBoolean(3), result.getString(4), result.getObject(5, OffsetDateTime.class),
+                result.getObject(6, UUID.class)), token).stream().findFirst();
     }
 
     boolean owns(Claim claim) {
@@ -131,15 +166,27 @@ class JobStore {
         return new ApiException(HttpStatus.NOT_FOUND, "RUN_NOT_FOUND", "运行记录不存在");
     }
 
+    static ApiException invalidCursor() {
+        return new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CURSOR", "生成记录游标无效，请从第一页重新查询");
+    }
+
+    private GenerationPage.Item generationRow(ResultSet result, int row) throws SQLException {
+        List<UUID> assets = json.readValue(result.getString(4), new TypeReference<List<UUID>>() { });
+        return new GenerationPage.Item(result.getObject(1, UUID.class), result.getObject(2, OffsetDateTime.class).toInstant(),
+                result.getString(3), assets, result.getString(5), result.getInt(6), result.getLong(7),
+                result.getString(8), result.getObject(9, Integer.class), result.getObject(10, Integer.class));
+    }
+
     private RunView viewRow(ResultSet result, int row) throws SQLException {
         List<UUID> assets = json.readValue(result.getString(6), new TypeReference<List<UUID>>() { });
         return new RunView(result.getObject(1, UUID.class), result.getString(2), result.getLong(3),
                 result.getObject(4, UUID.class), result.getObject(5, UUID.class), assets, result.getString(7),
-                result.getInt(8), result.getInt(9));
+                result.getInt(8), result.getInt(9), result.getString(10),
+                result.getObject(11, Integer.class), result.getObject(12, Integer.class), result.getString(13));
     }
 
     record Claim(UUID runId, int position, UUID token, boolean providerIntent, String providerTicket,
-                 OffsetDateTime providerStartedAt) { }
+                 OffsetDateTime providerStartedAt, UUID modelUsageId) { }
 
     record RunData(UUID id, String owner, UUID projectId, UUID planId, Long expectedRevision, String kind,
                    String payload, String status, OffsetDateTime createdAt) { }
